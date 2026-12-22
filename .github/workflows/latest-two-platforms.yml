@@ -1,0 +1,45 @@
+name: Point latest (no build)
+
+# Started by hand only. Builds nothing: it writes the tag latest from images that are already on Docker Hub.
+# two platforms: amd64 is today's image, byte for byte; arm64 is the image without browsers from build-v1.0.0.
+# back: latest is v4.1.0 again, exactly as before.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: What latest points to
+        type: choice
+        options:
+          - two platforms
+          - back
+
+permissions: {}
+
+jobs:
+  latest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKER_HUB_USERNAME }}
+          password: ${{ secrets.DOCKER_HUB_TOKEN }}
+      - name: Point latest and check it
+        env:
+          TARGET: ${{ inputs.target }}
+          IMAGE: docker.io/jurihahn/cicd
+          BEFORE: sha256:3ea192278af660e168a17d59c5b9ae3fa28aa4d206c146f9a010647cc329eafc
+          AMD64: sha256:42fc9f29f41fb87e4f10d9308e0a91359f9ff90d18d7fb07c7d5c9493a59f0ed
+          ARM64: sha256:bf916ffacf73c434a32f56ef756d688330f667109de083a94e022c6d20229c7b
+        run: |
+          case "$TARGET" in
+            "two platforms") set -- "$IMAGE@$AMD64" "$IMAGE@$ARM64"; want="amd64 $AMD64 arm64 $ARM64 " ;;
+            back) set -- "$IMAGE@$BEFORE"; want="amd64 $AMD64 " ;;
+            *) echo "unknown target"; exit 1 ;;
+          esac
+          docker buildx imagetools create -t "$IMAGE:latest" "$@"
+          docker buildx imagetools inspect --raw "$IMAGE:latest" > latest.json
+          digest="sha256:$(sha256sum latest.json | cut -d' ' -f1)"
+          got=$(jq -r '[.manifests[] | select(.platform.os == "linux")] | sort_by(.platform.architecture)[] | "\(.platform.architecture) \(.digest)"' latest.json | tr '\n' ' ')
+          [ "$got" = "$want" ] || { echo "WRONG: latest holds: $got"; exit 1; }
+          [ "$TARGET" != back ] || [ "$digest" = "$BEFORE" ] || { echo "WRONG: latest is $digest"; exit 1; }
+          echo "OK latest@$digest ($TARGET)" >> "$GITHUB_STEP_SUMMARY"
